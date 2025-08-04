@@ -59,8 +59,19 @@ function enviarCorreoFleteros(id, clienteCorreo, clienteNombre, clienteTelefono,
     var fleteroCorreo = data[i][1];
 
     if (fleteroCorreo) {
+      // SOLUCIÓN ALTERNATIVA: Guardar temporalmente la información del fletero en PropertiesService
+      var cacheKey = 'fletero_' + id + '_' + fleteroCorreo.replace('@', '_at_').replace('.', '_dot_');
+      var fleteroInfo = {
+        email: fleteroCorreo,
+        nombre: fleteroNombre,
+        timestamp: Date.now()
+      };
+      PropertiesService.getScriptProperties().setProperty(cacheKey, JSON.stringify(fleteroInfo));
+      
       // CORRECCIÓN: Incluir el email del fletero en la URL para identificarlo correctamente
       var acceptUrl = `${deployedUrl}?action=aceptar&id=${id}&fletero=${encodeURIComponent(fleteroCorreo)}`;
+      
+      Logger.log('URL generada para ' + fleteroNombre + ': ' + acceptUrl);
       
       var body = `
         <div style="font-family: Arial, sans-serif; font-size: 16px; color: #333; padding: 20px; line-height: 1.6;">
@@ -101,10 +112,20 @@ function doGet(e) {
   try {
     console.log('doGet llamado con parámetros:', e.parameter);
     
+    // DEBUG: Loggear todos los parámetros recibidos
+    Logger.log('=== DEBUG doGet ===');
+    Logger.log('Todos los parámetros: ' + JSON.stringify(e.parameter));
+    if (e.parameter) {
+      Logger.log('action: ' + e.parameter.action);
+      Logger.log('id: ' + e.parameter.id);
+      Logger.log('fletero: ' + e.parameter.fletero);
+    }
+    
     // Manejar parámetros de URL para aceptar flete
     if (e.parameter && e.parameter.action === 'aceptar' && e.parameter.id) {
       // CORRECCIÓN: Obtener el email del fletero desde los parámetros de la URL
       var fleteroEmail = e.parameter.fletero || null;
+      Logger.log('Llamando aceptarFlete con ID: ' + e.parameter.id + ' y email: ' + fleteroEmail);
       return aceptarFlete(e.parameter.id, fleteroEmail);
     }
     
@@ -177,16 +198,55 @@ function aceptarFlete(id, fleteroEmailParam) {
     var responseSheet = ss.getSheetByName('Respuestas de formulario');
     var fleterosSheet = ss.getSheetByName('Fleteros');
 
+    // DEBUG: Loggear todos los parámetros recibidos
+    Logger.log('=== DEBUG aceptarFlete ===');
+    Logger.log('ID recibido: ' + id);
+    Logger.log('fleteroEmailParam recibido: ' + fleteroEmailParam);
+    Logger.log('Session.getActiveUser().getEmail(): ' + Session.getActiveUser().getEmail());
+
     // CORRECCIÓN: Usar el email del parámetro si está disponible, sino usar Session
     var fleteroEmail = fleteroEmailParam || Session.getActiveUser().getEmail();
     
+    Logger.log('fleteroEmail inicial: ' + fleteroEmail);
+    
+    // SOLUCIÓN ALTERNATIVA: Si no tenemos email, buscar en caché
+    if (!fleteroEmail || fleteroEmail.trim() === '') {
+      Logger.log('Buscando información del fletero en caché...');
+      var properties = PropertiesService.getScriptProperties();
+      var allKeys = properties.getKeys();
+      
+      for (var key of allKeys) {
+        if (key.startsWith('fletero_' + id + '_')) {
+          try {
+            var fleteroInfo = JSON.parse(properties.getProperty(key));
+            if (fleteroInfo && fleteroInfo.email) {
+              fleteroEmail = fleteroInfo.email;
+              Logger.log('Email del fletero encontrado en caché: ' + fleteroEmail);
+              break;
+            }
+          } catch (e) {
+            Logger.log('Error parseando información del caché: ' + e);
+          }
+        }
+      }
+    }
+    
+    Logger.log('fleteroEmail final: ' + fleteroEmail);
+    
     // Validar que tenemos un email
-    if (!fleteroEmail) {
+    if (!fleteroEmail || fleteroEmail.trim() === '') {
+      Logger.log('ERROR: No se pudo obtener el email del fletero ni del parámetro ni del caché');
       return crearHtmlElegante(`
         <div style="font-family: Arial, sans-serif; font-size: 16px; color: #333; padding: 20px; line-height: 1.6;">
           <h2>Error de autenticación</h2>
           <p>No se pudo identificar tu email. Por favor, intenta nuevamente o contacta al administrador.</p>
-          <p><strong>Debug info:</strong> fleteroEmailParam = ${fleteroEmailParam}</p>
+          <p><strong>Debug info:</strong></p>
+          <ul>
+            <li>fleteroEmailParam = "${fleteroEmailParam}"</li>
+            <li>Session email = "${Session.getActiveUser().getEmail()}"</li>
+            <li>fleteroEmail final = "${fleteroEmail}"</li>
+            <li>ID del flete = "${id}"</li>
+          </ul>
         </div>
       `);
     }
@@ -232,6 +292,16 @@ function aceptarFlete(id, fleteroEmailParam) {
         // Actualizar estado y fletero en la hoja
         responseSheet.getRange(i + 1, 10).setValue('ACEPTADO');
         responseSheet.getRange(i + 1, 11).setValue(fleteroNombre);
+        
+        // Limpiar caché para este flete (ya no es necesario)
+        var properties = PropertiesService.getScriptProperties();
+        var allKeys = properties.getKeys();
+        for (var cacheKey of allKeys) {
+          if (cacheKey.startsWith('fletero_' + id + '_')) {
+            properties.deleteProperty(cacheKey);
+            Logger.log('Eliminado del caché: ' + cacheKey);
+          }
+        }
 
         // Obtener datos del pedido
         clienteCorreo = data[i][1];
@@ -255,17 +325,33 @@ function aceptarFlete(id, fleteroEmailParam) {
         );
 
         // CORRECCIÓN: Enviar confirmación al fletero - ahora con el email correcto
-        enviarConfirmacionFletero(
-          fleteroEmail,
-          fleteroNombre,
-          id,
-          clienteNombre,
-          clienteTelefono,
-          direccion,
-          fechaEntrega,
-          franjaHoraria,
-          descripcion
-        );
+        // Primero verificar que tenemos todos los datos necesarios
+        Logger.log('Datos para enviar confirmación al fletero:');
+        Logger.log('fleteroEmail: ' + fleteroEmail);
+        Logger.log('fleteroNombre: ' + fleteroNombre);
+        Logger.log('id: ' + id);
+        
+        if (fleteroEmail && fleteroEmail.trim() !== '') {
+          try {
+            enviarConfirmacionFletero(
+              fleteroEmail,
+              fleteroNombre,
+              id,
+              clienteNombre,
+              clienteTelefono,
+              direccion,
+              fechaEntrega,
+              franjaHoraria,
+              descripcion
+            );
+            Logger.log('Confirmación al fletero enviada exitosamente');
+          } catch (errorConfirmacion) {
+            Logger.log('Error enviando confirmación al fletero: ' + errorConfirmacion);
+            // No detener el proceso por este error, solo loggearlo
+          }
+        } else {
+          Logger.log('ADVERTENCIA: No se pudo enviar confirmación al fletero porque el email está vacío');
+        }
 
         return crearHtmlElegante(`
           <h2 style="color: #4CAF50;">¡Flete Aceptado Exitosamente!</h2>
@@ -492,4 +578,91 @@ function testEnviarConfirmacionFletero() {
     Logger.log('Error en test de confirmación al fletero: ' + error);
     return 'Error: ' + error.message;
   }
+}
+
+// FUNCIÓN DE DEBUG: Para probar la URL generada
+function testGenerarURL() {
+  var id = 'FL123456789';
+  var fleteroCorreo = 'test@example.com';
+  var deployedUrl = 'https://script.google.com/macros/s/AKfycbyiHfa2QeaGfPYlljbxdmbrjM6DoZVd10QcgVaMuDjVRdUU8qFnvKmHqol_oJ96OQfsrw/exec';
+  
+  var acceptUrl = `${deployedUrl}?action=aceptar&id=${id}&fletero=${encodeURIComponent(fleteroCorreo)}`;
+  
+  Logger.log('URL generada: ' + acceptUrl);
+  Logger.log('Email codificado: ' + encodeURIComponent(fleteroCorreo));
+  
+  return acceptUrl;
+}
+
+// FUNCIÓN DE DEBUG: Simular doGet con parámetros
+function testDoGetConParametros() {
+  var mockEvent = {
+    parameter: {
+      action: 'aceptar',
+      id: 'FL123456789',
+      fletero: 'test@example.com'
+    }
+  };
+  
+  Logger.log('Simulando doGet con parámetros: ' + JSON.stringify(mockEvent.parameter));
+  
+  try {
+    var result = doGet(mockEvent);
+    Logger.log('Resultado de doGet: ' + result.getContent());
+    return result;
+  } catch (error) {
+    Logger.log('Error en testDoGetConParametros: ' + error);
+    return error.message;
+  }
+}
+
+// FUNCIÓN DE DEBUG: Ver todos los datos en caché
+function verCacheFletes() {
+  var properties = PropertiesService.getScriptProperties();
+  var allKeys = properties.getKeys();
+  
+  Logger.log('=== CACHÉ DE FLETEROS ===');
+  for (var key of allKeys) {
+    if (key.startsWith('fletero_')) {
+      try {
+        var value = properties.getProperty(key);
+        Logger.log(key + ': ' + value);
+      } catch (e) {
+        Logger.log(key + ': ERROR - ' + e);
+      }
+    }
+  }
+}
+
+// FUNCIÓN DE LIMPIEZA: Limpiar caché antiguo (más de 24 horas)
+function limpiarCacheAntiguo() {
+  var properties = PropertiesService.getScriptProperties();
+  var allKeys = properties.getKeys();
+  var now = Date.now();
+  var oneDayMs = 24 * 60 * 60 * 1000; // 24 horas en milisegundos
+  
+  var eliminados = 0;
+  
+  for (var key of allKeys) {
+    if (key.startsWith('fletero_')) {
+      try {
+        var fleteroInfo = JSON.parse(properties.getProperty(key));
+        if (fleteroInfo && fleteroInfo.timestamp) {
+          if (now - fleteroInfo.timestamp > oneDayMs) {
+            properties.deleteProperty(key);
+            eliminados++;
+            Logger.log('Eliminado del caché: ' + key);
+          }
+        }
+      } catch (e) {
+        // Si hay error parseando, eliminar la entrada corrupta
+        properties.deleteProperty(key);
+        eliminados++;
+        Logger.log('Eliminada entrada corrupta del caché: ' + key);
+      }
+    }
+  }
+  
+  Logger.log('Limpieza completada. Entradas eliminadas: ' + eliminados);
+  return eliminados;
 }
